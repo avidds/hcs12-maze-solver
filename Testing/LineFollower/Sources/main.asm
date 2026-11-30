@@ -46,12 +46,10 @@ ALL_STP         EQU     2
 LEFT_TRN        EQU     3
 RIGHT_TRN       EQU     4
 TRN_180         EQU     5
-DETECT_T        EQU     6
+REVERSE         EQU     6
 LOST            EQU     7
 
-RIGHT_TRN_INT   EQU     23
-LEFT_TRN_INT    EQU     23 
-TRN_180_INT     EQU     46  
+ 
 ;Line States                            Based on sensor readout
 STRAIGHT        EQU     $0A             ;On a straight line.Sensors A and C are activated.
 TJUNCTION       EQU     $07             ;Forwards T Junction. C, B, D sensors activated
@@ -62,7 +60,7 @@ SENSB           EQU     $04             ;Sensor B mask
 SENSC           EQU     $02             ;Sensor C mask
 SENSD           EQU     $01             ;Sensor D mask
 
-;Sensor level threhsold
+;Calibration values
 BOW_THRESHOLD_H      EQU     $9F               ;Threshold in N. On a line: 3V = 153 = $99
 BOW_THRESHOLD_L      EQU     $5E               ;Off a line:  1.8V = 92 = $5C
 
@@ -79,6 +77,12 @@ STBD_THRESHOLD_L     EQU     $5C
 LINE_MID_VALUE       EQU     $8A               ;Threshold in N. On a line: 3V = 153 = $99
 LINE_DELTA           EQU     $0
 
+
+RIGHT_TRN_INT   EQU     23
+LEFT_TRN_INT    EQU     23 
+TRN_180_INT     EQU     46 
+REVERSE_INT     EQU     20
+
 ;-----------------------------------------------------------------
 ; Variable / Data Section (RAM)
 ;-----------------------------------------------------------------
@@ -89,6 +93,7 @@ PREV_STATE          dc.b    3               ; Previous state register
 T_RIGHT_TRN         ds.b    1               ; RIGHT_TRN Time
 T_LEFT_TRN          ds.b    1               ; LEFT_TRN Time
 T_TRN_180           ds.b    1               ; 180 turning time
+T_REVERSE           ds.b    1               ; Reverse time
 SENSOR_LINE         FCB     $01             ; Storage for guider sensor readings
 SENSOR_BOW          FCB     $23             ; Initialized to test values
 SENSOR_PORT         FCB     $45
@@ -198,30 +203,19 @@ NOT_TRN_180  CMPA   #LOST
              BNE    NOT_LOST
              JSR    LOST_ST
              BRA    DISP_EXIT 
-             
-;NOT_TRN_180  CMPA   #DETECT_T
-;             BNE    NOT_DETECT_T
-;             JSR    DETECT_T_ST
-;             BRA    DISP_EXIT
-             
-;NOT_DETECT_T CMPA   #LOST
-;             BNE    NOT_LOST
-;             JSR    LOST_ST
-;             BRA    DISP_EXIT
 
 NOT_LOST     CMPA   #ALL_STP
              BNE    NOT_ALL_STP
              JSR    ALL_STP_ST
-             BRA    DISP_EXIT        
-;Stop code for testing
-;NOT_FWD      CMPA   #DETECT_T
-;             BNE    NOT_LOST
-;             JSR    DETECT_T_ST
-;             BRA    DISP_EXIT
+             BRA    DISP_EXIT
              
-
+NOT_ALL_STP  CMPA   #REVERSE
+             BNE    NOT_REVERSE
+             JSR    REVERSE_ST
+             BRA    DISP_EXIT                     
              
-NOT_ALL_STP SWI                      ;If it is none of the states: there is an error.
+             
+NOT_REVERSE     SWI                      ;If it is none of the states: there is an error.
 DISP_EXIT    RTS
 ********************************************************************
 *States                                                            *
@@ -263,7 +257,7 @@ FWD_SKIP        MOVB   CRNT_STATE, PREV_STATE                    ;Set previous s
                 BRSET  PORTAD0, mPORTAD0_PTAD2, FWD_DETECT_INT    ;If front bmp is off: goto checking for intersections. Else activate stop state.
 
                 
-FWD_FRONT_BMP   MOVB   #TRN_180, CRNT_STATE                         ;Bumper activated state transition               
+FWD_FRONT_BMP   MOVB   #REVERSE, CRNT_STATE                         ;Bumper activated state transition               
                 BRA    FWD_EXIT
 
 FWD_DETECT_INT  LDD    LINESENSOR_OUTPUT
@@ -311,40 +305,22 @@ FWD_LINE_CNTR   JSR    MTR_FWD
 
 FWD_EXIT        RTS
 
-                 
 ********************************************************************
-; Intersection detected
-;DETECT_T_ST     LDAA   CRNT_STATE
-;                CMPA   PREV_STATE
-;                BEQ    DTECT_T_SKIP           ;Skip initialization if in the same state as previous
-;                
-;                JSR    INIT_DETECT_T               
-;                
-;
-;DTECT_T_SKIP    MOVB   CRNT_STATE, PREV_STATE  ;Set previous state as current state before any transitions
-;                LDAA   LINESENSOR_OUTPUT + 1   ;Get sensor output to find which intersection we have
-;                         
-;                                                 
-;                ANDA   #$07                    ;Checking for intersections
-;                CMPA   #TJUNCTION
-;                BEQ    DTECT_T
-;                CMPA   #TLEFT
-;                BEQ    DTECT_TL
-;                CMPA   #TRIGHT
-;                BEQ    DTECT_TR
-;                BRA    DTECT_T_EXIT
-;
-;;Always taking right-most path                
-;DTECT_T         NOP
-;DTECT_TR        MOVB   #RIGHT_TRN, CRNT_STATE
-;                BRA    DTECT_T_EXIT
-;                
-;DTECT_TL        MOVB   #FWD,CRNT_STATE
-;                BRA    DTECT_T_EXIT       
-;
-;          
-;
-;DTECT_T_EXIT   RTS  
+;Reverse state. Short reverse to clear wall before turning
+REVERSE_ST      LDAA   CRNT_STATE
+                CMPA   PREV_STATE
+                BEQ    REVERSE_SKIP
+                
+                JSR    INIT_REVERSE
+
+REVERSE_SKIP    LDAA   TOF_COUNTER
+                SUBA   T_REVERSE
+                BMI    REVERSE_EXIT
+                MOVB   #TRN_180, CRNT_STATE
+                
+
+REVERSE_EXIT    RTS                
+                           
                 
 ********************************************************************
 ;All stop state
@@ -466,11 +442,6 @@ initAD        MOVB  #$C0,ATDCTL2              ; Power up A/D, fast flag clear
 INIT_FWD       JSR   MTR_FWD                    ;Start moving forwards.
                MOVB  #FWD, PREV_STATE
                RTS
-
-; Initialize Detected intersection state
-INIT_DETECT_T  JSR   MTR_STOP                    ;Stop all motors.
-               MOVB  #DETECT_T, PREV_STATE
-               RTS
                
 
 INIT_RIGHT_TRN JSR   MTR_PIVOT_R                ;Start turning right
@@ -494,6 +465,13 @@ INIT_TRN_180   JSR   MTR_PIVOT_R               ;Start turning
                MOVB  #TRN_180, PREV_STATE                   
                RTS
 
+INIT_REVERSE   JSR   MTR_REV                  ;Start reversign
+               LDAA  TOF_COUNTER              ;Setup timer flag
+               ADDA  #REVERSE_INT
+               STAA  T_REVERSE
+               MOVB  #REVERSE, PREV_STATE
+               RTS
+               
 *****************************************************************
 *Linesensor Subroutines                                         *      
 *****************************************************************
