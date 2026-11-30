@@ -79,8 +79,11 @@ LINE_THRESHOLD_L     EQU     $47
 
 
 RIGHT_TRN_INT   EQU     23
-LEFT_TRN_INT    EQU     23 
-TRN_180_INT     EQU     46 
+;RIGHT_TRN_ENC   EQU     25
+LEFT_TRN_INT    EQU     23
+;LEFT_TRN_ENC    EQU     25 
+TRN_180_INT     EQU     46
+;TRN_180_ENC     EQU     50 
 REVERSE_INT     EQU     20
 
 ;-----------------------------------------------------------------
@@ -88,12 +91,18 @@ REVERSE_INT     EQU     20
 ;-----------------------------------------------------------------
                     ORG     $3850           ; Where our TOF counter register lives
 TOF_COUNTER         dc.b    0               ; The timer, incremented at 23Hz
+;MTR_RIGHT_COUNTER       dc.b    0               ; Encoder counts for R turn
+;MTR_LEFT_COUNTER        dc.b    0               ; Encoder counts for L turn
 CRNT_STATE          dc.b    3               ; Current state register
 PREV_STATE          dc.b    3               ; Previous state register
 T_RIGHT_TRN         ds.b    1               ; RIGHT_TRN Time
 T_LEFT_TRN          ds.b    1               ; LEFT_TRN Time
 T_TRN_180           ds.b    1               ; 180 turning time
 T_REVERSE           ds.b    1               ; Reverse time
+;THRSH_R_CNT         ds.b    1               ; Counts for right turns
+;THRSH_L_CNT         ds.b    1               ; Counts for Left turns
+;CNT_180             ds.b    1               ; Counts for 180s
+
 SENSOR_LINE         FCB     $01             ; Storage for guider sensor readings
 SENSOR_BOW          FCB     $23             ; Initialized to test values
 SENSOR_PORT         FCB     $45
@@ -341,15 +350,30 @@ NO_START        NOP
 ALL_STP_EXIT    RTS
 
 ********************************************************************
-; 90 turn Right
+; 90 turn Right using timers
+;RIGHT_TRN_ST    LDAA   CRNT_STATE                        ;Skip init for consecutive calls
+;                CMPA   PREV_STATE                
+;                BEQ    RIGHT_TRN_SKIP
+;                
+;                JSR    INIT_RIGHT_TRN                    ;Init turning & setup timer flag.
+;                
+;RIGHT_TRN_SKIP  LDAA   TOF_COUNTER                       ;Check if we're done turning
+;                SUBA   T_RIGHT_TRN                       ;Subtract interval
+;                BMI    R_NOT_DONE                        ;Branch if negative
+;                MOVB   #FWD, CRNT_STATE                                        
+;
+;R_NOT_DONE
+;RIGHT_TRN_EXIT  RTS
+
+; 90 turn Right using encoders
 RIGHT_TRN_ST    LDAA   CRNT_STATE                        ;Skip init for consecutive calls
                 CMPA   PREV_STATE                
                 BEQ    RIGHT_TRN_SKIP
                 
                 JSR    INIT_RIGHT_TRN                    ;Init turning & setup timer flag.
                 
-RIGHT_TRN_SKIP  LDAA   TOF_COUNTER                       ;Check if we're done turning
-                SUBA   T_RIGHT_TRN                       ;Subtract interval
+RIGHT_TRN_SKIP  LDAA   MTR_RIGHT_COUNTER                 ;Load current count
+                SUBA   THRSH_R_CNT                       ;Subtract interval
                 BMI    R_NOT_DONE                        ;Branch if negative
                 MOVB   #FWD, CRNT_STATE                                        
 
@@ -358,7 +382,7 @@ RIGHT_TRN_EXIT  RTS
 
 ********************************************************************
 
-; 90 turn Left
+; 90 turn Left using timers
 LEFT_TRN_ST     LDAA   CRNT_STATE                        ;Skip init for consecutive calls
                 CMPA   PREV_STATE                
                 BEQ    LEFT_TRN_SKIP
@@ -372,6 +396,21 @@ LEFT_TRN_SKIP   LDAA   TOF_COUNTER                      ;Check if we're done tur
 
 L_NOT_DONE
 LEFT_TRN_EXIT  RTS
+
+; 90 turn Right using encoders
+;LEFT_TRN_ST     LDAA   CRNT_STATE                        ;Skip init for consecutive calls
+;                CMPA   PREV_STATE                
+;                BEQ    LEFT_TRN_SKIP
+;                
+;                JSR    INIT_LEFT_TRN                    ;Init turning & setup timer flag.
+;                
+;LEFT_TRN_SKIP   LDAA   MTR_LEFT_COUNTER                 ;Check if we're done turning
+;                SUBA   THRSH_L_CNT                     ;Subtract interval
+;                BMI    L_NOT_DONE                       ;branch if negative (time is less than interval)
+;                MOVB   #FWD, CRNT_STATE                                        
+;
+;L_NOT_DONE
+;LEFT_TRN_EXIT  RTS
 
 ********************************************************************
 ; 180 turn Right
@@ -387,6 +426,20 @@ TRN_180_SKIP    LDAA   TOF_COUNTER                       ;Check if we're done tu
                 MOVB   #FWD, CRNT_STATE                                        
 
 TRN_180_EXIT  RTS
+
+; 180 turn using encoders
+;TRN_180_ST      LDAA   CRNT_STATE                        ;Skip init for consecutive calls
+;                CMPA   PREV_STATE                
+;                BEQ    TRN_180_SKIP
+;                
+;                JSR    INIT_TRN_180                    ;Init turning & setup timer flag.
+;                
+;TRN_180_SKIP    LDAA   MTR_RIGHT_COUNTER               ;Check if we're done turning
+;                SUBA   CNT_180                         ;Subtract interval
+;                BMI    TRN_180_EXIT                    ;Branch if negative
+;                MOVB   #FWD, CRNT_STATE                                        
+;
+;TRN_180_EXIT  RTS
 
 ********************************************************************
 ; Lost search routine
@@ -456,6 +509,15 @@ INIT_RIGHT_TRN JSR   MTR_PIVOT_R                ;Start turning right
                MOVB  #RIGHT_TRN, PREV_STATE
                RTS
 
+;Init for using encoders               
+;INIT_RIGHT_TRN JSR   MTR_PIVOT_R                ;Start turning right
+;               LDAA  MTR_RIGHT_COUNTER                ;Setup timer flag
+;               ADDA  #RIGHT_TRN_ENC
+;               STAA  THRSH_R_CNT
+;               MOVB  #RIGHT_TRN, PREV_STATE
+;               RTS               
+
+
 INIT_LEFT_TRN  JSR   MTR_PIVOT_L                ;Start turning right
                LDAA  TOF_COUNTER                ;Setup timer flag
                ADDA  #LEFT_TRN_INT
@@ -463,12 +525,31 @@ INIT_LEFT_TRN  JSR   MTR_PIVOT_L                ;Start turning right
                MOVB  #LEFT_TRN, PREV_STATE
                RTS
 
+;Init for using encoders
+;INIT_LEFT_TRN  JSR   MTR_PIVOT_L                ;Start turning right
+;               LDAA  MTR_LEFT_COUNTER                ;Setup timer flag
+;               ADDA  #LEFT_TRN_ENC
+;               STAA  THRSH_L_CNT
+;               MOVB  #LEFT_TRN, PREV_STATE
+;               RTS              
+               
+
 INIT_TRN_180   JSR   MTR_PIVOT_R               ;Start turning
-               LDAA  TOF_COUNTER                ;Setup timer flag
+              LDAA  TOF_COUNTER                ;Setup timer flag
                ADDA  #TRN_180_INT
                STAA  T_TRN_180
                MOVB  #TRN_180, PREV_STATE                   
                RTS
+
+;Init for using encoders
+;INIT_TRN_180   JSR   MTR_PIVOT_R               ;Start turning
+;               LDAA  MTR_RIGHT_COUNTER                ;Setup timer flag
+;               ADDA  #TRN_180_ENC
+;               STAA  CNT_180
+;               MOVB  #TRN_180, PREV_STATE                   
+;               RTS
+               
+               
 
 INIT_REVERSE   JSR   MTR_REV                  ;Start reversign
                LDAA  TOF_COUNTER              ;Setup timer flag
@@ -605,9 +686,9 @@ SENS_STBD_LO     BCLR    LINE_STATUS, %00000001     ;Clear bit 'D'
 
 ;LIne tracking sensor (EF)                
 STATUS_EF        LDAA    SENSOR_LINE
-                 CMPA    #LINE_THRESH_H
+                 CMPA    #LINE_THRESHOLD_H
                  BHS     EF_HI
-                 CMPA    #LINE_THRESH_L
+                 CMPA    #LINE_THRESHOLD_L
                  BLS     EF_LO
                                   
                  BSET    LINE_STATUS,  %00100000     ; Inside the band: Set deadzone bit.
@@ -938,6 +1019,18 @@ BIN2ASC       PSHA                            ; Save a copy of the input number 
 ENABLE_TOF    LDAA  #%10000000
               STAA  TSCR1                     ; Enable hardware timer counter
               STAA  TFLG2                     ; Clear pending TOF flag
+              
+                            
+;              CLR   TIOS                       ; Setup timer input capture for encoders
+;              
+;              LDAA  #%00000101                ; Capture only rising edges 
+;              CLR   TCTL3
+;              STAA  TCTL4
+              
+;              LDAA  #%00000011                ; Enable timer capture interrupt for line 0 & 1
+;              STAA  TIE
+              
+              
               LDAA  #%10000100                ; Enable TOF interrupt, prescaler = 16
               STAA  TSCR2
               RTS
@@ -948,7 +1041,15 @@ TOF_ISR       INC   TOF_COUNTER               ; Increment 23Hz tick counter
               STAA  TFLG2
               RTI
 
-                    
+;ENC_R_ISR     INC   MTR_RIGHT_COUNTER             ; Increment encoder counter
+;              LDAA  #%00000010                ; Clear C1F ( Port flag)
+;              STAA  TFLG1
+;              RTI
+
+;ENC_L_ISR     INC   MTR_LEFT_COUNTER              ; Increment encoder counter
+;              LDAA  #%00000001                ; Clear C0F (Starbd flag)
+;              STAA  TFLG1
+;              RTI                      
                        
 ********************************************************************
 * Interrupt Vectors                                                *
@@ -958,3 +1059,9 @@ TOF_ISR       INC   TOF_COUNTER               ; Increment 23Hz tick counter
   
             ORG   $FFDE
             DC.W  TOF_ISR                   ; Timer Overflow Interrupt Vector
+            
+;            ORG   $FFEC             ;Right motor (port)  interrupt vector.
+;            DC.W  ENC_R_ISR    
+            
+;            ORG   $FFEE             ;Left motor (starbd) interrupt vector
+;            DC.W  ENC_L_ISR
