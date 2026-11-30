@@ -61,21 +61,21 @@ SENSC           EQU     $02             ;Sensor C mask
 SENSD           EQU     $01             ;Sensor D mask
 
 ;Calibration values
-BOW_THRESHOLD_H      EQU     $9F               ;Threshold in N. On a line: 3V = 153 = $99
-BOW_THRESHOLD_L      EQU     $5E               ;Off a line:  1.8V = 92 = $5C
+BOW_THRESHOLD_H      EQU     $9F               ;(A) Threshold in N.
+BOW_THRESHOLD_L      EQU     $5E               ;
 
-PORT_THRESHOLD_H     EQU     $A3               ;Threshold in N. On a line: 3V = 153 = $99
+PORT_THRESHOLD_H     EQU     $A3               ;(B) Threshold in N. 
 PORT_THRESHOLD_L     EQU     $70
 
-MID_THRESHOLD_H      EQU     $A7               ;Threshold in N. On a line: 3V = 153 = $99
+MID_THRESHOLD_H      EQU     $A7               ;(C) Threshold in N. 
 MID_THRESHOLD_L      EQU     $6B
 
 
-STBD_THRESHOLD_H     EQU     $9C               ;Threshold in N. On a line: 3V = 153 = $99
+STBD_THRESHOLD_H     EQU     $9C               ;(D) Threshold in N. 
 STBD_THRESHOLD_L     EQU     $5C
 
-LINE_MID_VALUE       EQU     $8A               ;Threshold in N. On a line: 3V = 153 = $99
-LINE_DELTA           EQU     $0
+LINE_THRESHOLD_H     EQU     $90               ;(E/F) Threshold in N. 
+LINE_THRESHOLD_L     EQU     $47
 
 
 RIGHT_TRN_INT   EQU     23
@@ -288,11 +288,10 @@ FWD_CONTROL     LDAB   LINESENSOR_OUTPUT+1
                 BNE    FWD_LINE_RIGHT
                 
                 BITB   #%00100000        ;Check if in deadzone
-                BEQ    FWD_LINE_CNTR     ;Just go forwards           
-                                
-                   
+                BNE    FWD_LINE_CNTR     ;Just go forwards           
+                                                   
                 BITB   #%00010000        ;Check E/F bit for high vs low
-                BNE    FWD_LINE_RIGHT    
+                BNE    FWD_LINE_RIGHT    ;If (1) , turn right, else (0) fall through to left turn.
             
 FWD_LINE_LEFT   JSR    MTR_STEER_L
                 BRA    FWD_EXIT
@@ -599,17 +598,12 @@ SENS_STBD_LO     BCLR    LINE_STATUS, %00000001     ;Clear bit 'D'
                  BRA     STATUS_EF                
 
 ;LIne tracking sensor (EF)                
-STATUS_EF        LDAA    SENSOR_LINE                ; A = current E/F reading
-                 LDAB    LINE_MID_VALUE
-                 ADDB    LINE_DELTA                 ; B = upper threshold (mid + delta)
-                 CBA                                ; Computes A - B (reading - upper), B unchanged
-                 BHS     EF_HI                      ; reading >= upper: set bit
-
-                 LDAB    LINE_MID_VALUE
-                 SUBB    LINE_DELTA                 ; B = lower threshold (mid - delta)
-                 CBA                                ; Computes A - B (reading - lower)
-                 BLS     EF_LO                      ; reading <= lower: clear bit
-                 
+STATUS_EF        LDAA    SENSOR_LINE
+                 CMPA    #LINE_THRESH_H
+                 BHS     EF_HI
+                 CMPA    #LINE_THRESH_L
+                 BLS     EF_LO
+                                  
                  BSET    LINE_STATUS,  %00100000     ; Inside the band: Set deadzone bit.
                  BRA     PASSTHROUGH
                                  
@@ -619,6 +613,8 @@ EF_HI            BSET    LINE_STATUS, %00010000     ; Set bit E/F: we are left o
 EF_LO            BCLR    LINE_STATUS, %00010000     ; Clear bit E/F : we are right of line
                  BCLR    LINE_STATUS, %00100000     ; Clear deadzone bit
                  BRA     PASSTHROUGH
+
+
 
 PASSTHROUGH      LDAA    SENSOR_LINE
                  LDAB    LINE_STATUS
