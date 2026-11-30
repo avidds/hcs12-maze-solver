@@ -225,12 +225,15 @@ DISP_EXIT    RTS
 ;Start State. Waits for front bumper to be bumped before moving forwards.
 
 START_ST    BRSET  PORTAD0, mPORTAD0_PTAD2, NO_FWD          ;If front bmp is off: remain in start state
+            
                                                            
             LDAB   LINESENSOR_OUTPUT + 1                    ;Load the thresholded linesensor output
             ANDB   #$0F                                     ;Isolate lower 4 bits (ABCD)
             CMPB   #STRAIGHT                                ;Compare to straight state
-            BNE    NO_FWD                                   ;remain in start state if not in straight state.
+            BNE    NO_FWD                                   ;remain in start state if not over straight line.
             
+            LDY    #5                                       ;Delay to prevent jumping into turn180 state
+            JSR    del_50us
             MOVB   CRNT_STATE, PREV_STATE                   ;Set state to FWD                                  
             MOVB   #FWD,CRNT_STATE                         
             BRA    START_EXIT
@@ -253,7 +256,8 @@ FWD_ST          LDAA   CRNT_STATE
                 JSR    INIT_FWD                
             
 FWD_SKIP        MOVB   CRNT_STATE, PREV_STATE                    ;Set previous state as this state
-                
+
+; State transition Logic                
                 BRSET  PORTAD0, mPORTAD0_PTAD2, FWD_DETECT_INT    ;If front bmp is off: goto checking for intersections. Else activate stop state.
 
                 
@@ -277,7 +281,7 @@ DTECT_TR        MOVB   #RIGHT_TRN, CRNT_STATE
 DTECT_TL        MOVB   #FWD,CRNT_STATE
                 BRA    FWD_EXIT                                 
 
-; No intersection, we must be following line still.                
+; Line following logic                
 ; Using Bang-bang control for line-following
 FWD_CONTROL     LDAB   LINESENSOR_OUTPUT+1
                 
@@ -328,6 +332,8 @@ ALL_STP_ST      MOVB   CRNT_STATE, PREV_STATE
                 JSR    MTR_STOP
                 BRSET  PORTAD0, mPORTAD0_PTAD2, NO_START       ;If front bmp is off; remain in all stop
                 
+                LDY    #5
+                JSR    del_50us                                ;Delay to prevent jumping out of start state.
                 MOVB   #START, CRNT_STATE
                 BRA    ALL_STP_EXIT
 
