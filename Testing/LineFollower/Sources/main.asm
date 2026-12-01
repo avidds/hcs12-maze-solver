@@ -121,7 +121,7 @@ THOUSANDS           ds.b    1               ; 1,000 digit
 HUNDREDS            ds.b    1               ; 100 digit
 TENS                ds.b    1               ; 10 digit
 UNITS               ds.b    1               ; 1 digit
-NO_BLANK            ds.b    1               ; Used in ’leading zero’ blanking by BCD2ASC
+NO_BLANK            ds.b    1               ; Used in ï¿½leading zeroï¿½ blanking by BCD2ASC
 BCD_SPARE           ds.b    2               ; Padding buffer for int2BCD routine
 LAST_DISP_TOF       ds.b    1               ; Tracks last TOF count we updated the LCD at
 ALIVE_FLAG          ds.b    1               ; Flips between 0 and 1 to blink the '*' indicator
