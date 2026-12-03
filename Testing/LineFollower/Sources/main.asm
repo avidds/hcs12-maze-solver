@@ -48,7 +48,8 @@ RIGHT_TRN       EQU     4
 TRN_180         EQU     5
 REVERSE         EQU     6
 LOST            EQU     7
-
+BUFF_RIGHT      EQU     8
+BUFF_RIGHT      EQU     8
  
 ;Line States                            Based on sensor readout
 STRAIGHT        EQU     $0A             ;On a straight line.Sensors A and C are activated.
@@ -61,44 +62,44 @@ SENSC           EQU     $02             ;Sensor C mask
 SENSD           EQU     $01             ;Sensor D mask
 
 ;Calibration values
-BOW_THRESHOLD_H      EQU     $9F               ;(A) Threshold in N.
-BOW_THRESHOLD_L      EQU     $5E               ;
+BOW_THRESHOLD_H      EQU     $6E               ;(A) Threshold in N.
+BOW_THRESHOLD_L      EQU     $73               ;
 
-PORT_THRESHOLD_H     EQU     $A3               ;(B) Threshold in N. 
-PORT_THRESHOLD_L     EQU     $70
+PORT_THRESHOLD_H     EQU     $C0               ;(B) Threshold in N. 
+PORT_THRESHOLD_L     EQU     $76
 
-MID_THRESHOLD_H      EQU     $A7               ;(C) Threshold in N. 
-MID_THRESHOLD_L      EQU     $6B
-
-
-STBD_THRESHOLD_H     EQU     $9C               ;(D) Threshold in N. 
-STBD_THRESHOLD_L     EQU     $5C
-
-LINE_THRESHOLD_H     EQU     $90               ;(E/F) Threshold in N. 
-LINE_THRESHOLD_L     EQU     $47
+MID_THRESHOLD_H      EQU     $74               ;(C) Threshold in N. 
+MID_THRESHOLD_L      EQU     $4C
 
 
-RIGHT_TRN_INT   EQU     23
+STBD_THRESHOLD_H     EQU     $88               ;(D) Threshold in N. 
+STBD_THRESHOLD_L     EQU     $60
+
+LINE_THRESHOLD_H     EQU     $A0       ;(E/F) Threshold in N. 
+LINE_THRESHOLD_L     EQU     $40
+
+
+RIGHT_TRN_INT   EQU     22
 ;RIGHT_TRN_ENC   EQU     25
 LEFT_TRN_INT    EQU     23
 ;LEFT_TRN_ENC    EQU     25 
-TRN_180_INT     EQU     46
+TRN_180_INT     EQU     47
 ;TRN_180_ENC     EQU     50 
 REVERSE_INT     EQU     20
-
+BUFF_RIGHT_INT  EQU     10
 ;-----------------------------------------------------------------
 ; Variable / Data Section (RAM)
 ;-----------------------------------------------------------------
                     ORG     $3850           ; Where our TOF counter register lives
 TOF_COUNTER         dc.b    0               ; The timer, incremented at 23Hz
-;MTR_RIGHT_COUNTER       dc.b    0               ; Encoder counts for R turn
-;MTR_LEFT_COUNTER        dc.b    0               ; Encoder counts for L turn
 CRNT_STATE          dc.b    3               ; Current state register
 PREV_STATE          dc.b    3               ; Previous state register
 T_RIGHT_TRN         ds.b    1               ; RIGHT_TRN Time
 T_LEFT_TRN          ds.b    1               ; LEFT_TRN Time
 T_TRN_180           ds.b    1               ; 180 turning time
 T_REVERSE           ds.b    1               ; Reverse time
+T_BUFF_RIGHT        ds.b    1
+T_BUFF_RIGHT        ds.b    1
 ;THRSH_R_CNT         ds.b    1               ; Counts for right turns
 ;THRSH_L_CNT         ds.b    1               ; Counts for Left turns
 ;CNT_180             ds.b    1               ; Counts for 180s
@@ -124,7 +125,8 @@ NO_BLANK            ds.b    1               ; Used in ’leading zero’ blankin
 BCD_SPARE           ds.b    2               ; Padding buffer for int2BCD routine
 LAST_DISP_TOF       ds.b    1               ; Tracks last TOF count we updated the LCD at
 ALIVE_FLAG          ds.b    1               ; Flips between 0 and 1 to blink the '*' indicator
-
+PIV_STAT            dc.b    0
+PIV_STAT            dc.b    0
 ;code section
             ORG     $4000           ; Where the code starts
 Entry:
@@ -138,7 +140,7 @@ _Startup:
             JSR     INIT_MOTORS
             JSR     initAD
             JSR     initLCD
-            ; Switch LCD UI: swap comment below to switch between Normal UI and Debug UI
+            ; --- UI SWITCH: swap comment below to switch between Normal UI and Debug UI ---
             JSR     INIT_LCD_UI
 ;           JSR     INIT_LCD_DBG
 
@@ -154,9 +156,9 @@ _Startup:
 -           Main Loop                                           *
 *****************************************************************            
            
-            ; Switch UI: swap the comment below to switch between Normal UI and Debug UI
+            ; ------------------------ LCD UI SWAP (comment out other if need)
 MAIN        JSR     UPDT_DISPL      ;Update display
-;MAIN       JSR     UPDT_DISPL_DBG  ;Update debug display
+;MAIN       JSR     UPDT_DISPL_DBG  ;Update debug display (LINESENSOR_OUTPUT)
             JSR     LINESENSE       ;Get linesensor output            
             BRSET   PORTAD0,mPORTAD0_PTAD3,  NO_REV_BMP     ;If reverse bmp is on, stop. Else go to NO_REV_BMP            
             MOVB    #ALL_STP, CRNT_STATE                    ;Set state to all stop                     
@@ -169,8 +171,8 @@ NO_REV_BMP  LDAA    CRNT_STATE      ;Get current state
 msg1          DC.B  "Battery volt ",0         ; 13 chars + null terminator
 msg2          DC.B  "State ",0                ; 6 chars + null terminator
 msg_line      DC.B  " L:",0                   ; Label for LINE_STATUS hex byte
-dbg_msg1      DC.B  "EF:   LS:",0             ; Debug UI Row 1 static labels
-dbg_msg2      DC.B  "DZ:  EF:  ABCD:",0       ; Debug UI Row 2 static labels
+dbg_msg1      DC.B  "EF:   LS:",0             ; Debug UI Row 1 labels
+dbg_msg2      DC.B  "DZ:  EF:  ABCD:",0       ; Debug UI Row 2 labels
 HEX_TABLE     FCC   '0123456789ABCDEF'        ; Table for converting hex nibbles to ASCII
 
 ; Each table entry is exactly 8 bytes (7 characters + null terminator)
@@ -181,7 +183,10 @@ tab           DC.B  "START  ",0               ; 0
               DC.B  "RGT_TRN",0               ; 4
               DC.B  "TRN_180",0               ; 5
               DC.B  "DCT_INT",0               ; 6
-              DC.B  "LOST   ",0               ; 7  
+              DC.B  "LOST   ",0               ; 7
+              DC.B  "BUFF_R ",0               ;8  
+              DC.B  "LOST   ",0               ; 7
+              DC.B  "BUFF_R ",0               ;8  
                               
 ;Subroutines Section   
 
@@ -227,10 +232,20 @@ NOT_LOST     CMPA   #ALL_STP
 NOT_ALL_STP  CMPA   #REVERSE
              BNE    NOT_REVERSE
              JSR    REVERSE_ST
-             BRA    DISP_EXIT                     
+             BRA    DISP_EXIT 
+NOT_REVERSE  CMPA   #BUFF_RIGHT
+             BNE    NOT_BUFF_RIGHT
+             JSR    BUFF_TRN_RIGHT
+             BRA    DISP_EXIT                                 
+             BRA    DISP_EXIT 
+NOT_REVERSE  CMPA   #BUFF_RIGHT
+             BNE    NOT_BUFF_RIGHT
+             JSR    BUFF_TRN_RIGHT
+             BRA    DISP_EXIT                                 
              
              
-NOT_REVERSE     SWI                      ;If it is none of the states: there is an error.
+NOT_BUFF_RIGHT     SWI                      ;If it is none of the states: there is an error.
+NOT_BUFF_RIGHT     SWI                      ;If it is none of the states: there is an error.
 DISP_EXIT    RTS
 ********************************************************************
 *States                                                            *
@@ -240,15 +255,12 @@ DISP_EXIT    RTS
 ;Start State. Waits for front bumper to be bumped before moving forwards.
 
 START_ST    BRSET  PORTAD0, mPORTAD0_PTAD2, NO_FWD          ;If front bmp is off: remain in start state
-            
                                                            
             LDAB   LINESENSOR_OUTPUT + 1                    ;Load the thresholded linesensor output
             ANDB   #$0F                                     ;Isolate lower 4 bits (ABCD)
             CMPB   #STRAIGHT                                ;Compare to straight state
-            BNE    NO_FWD                                   ;remain in start state if not over straight line.
+            BNE    NO_FWD                                   ;remain in start state if not in straight state.
             
-            LDY    #5                                       ;Delay to prevent jumping into turn180 state
-            JSR    del_50us
             MOVB   CRNT_STATE, PREV_STATE                   ;Set state to FWD                                  
             MOVB   #FWD,CRNT_STATE                         
             BRA    START_EXIT
@@ -271,8 +283,7 @@ FWD_ST          LDAA   CRNT_STATE
                 JSR    INIT_FWD                
             
 FWD_SKIP        MOVB   CRNT_STATE, PREV_STATE                    ;Set previous state as this state
-
-; State transition Logic                
+                
                 BRSET  PORTAD0, mPORTAD0_PTAD2, FWD_DETECT_INT    ;If front bmp is off: goto checking for intersections. Else activate stop state.
 
                 
@@ -290,15 +301,18 @@ FWD_DETECT_INT  LDD    LINESENSOR_OUTPUT
                 BRA    FWD_CONTROL
                 
 DTECT_T         NOP
-DTECT_TR        MOVB   #RIGHT_TRN, CRNT_STATE
+DTECT_TR        MOVB   #BUFF_RIGHT, CRNT_STATE
+DTECT_TR        MOVB   #BUFF_RIGHT, CRNT_STATE
                 BRA    FWD_EXIT
                 
 DTECT_TL        MOVB   #FWD,CRNT_STATE
                 BRA    FWD_EXIT                                 
 
-; Line following logic                
+; No intersection, we must be following line still.                
 ; Using Bang-bang control for line-following
 FWD_CONTROL     LDAB   LINESENSOR_OUTPUT+1
+                
+                
                 
                 BITB   #SENSB            ;Check if there is line Far Left
                 BNE    FWD_LINE_LEFT
@@ -308,15 +322,44 @@ FWD_CONTROL     LDAB   LINESENSOR_OUTPUT+1
                 
                 BITB   #%00100000        ;Check if in deadzone
                 BNE    FWD_LINE_CNTR     ;Just go forwards           
+                
+                LDAA   PIV_STAT          ;Get status of pivot
+                CMPA   #4                ; If not 2 cycles go back to going forwards.
+                BEQ    FWD_FWD
+                
+    
                                                    
-                BITB   #%00010000        ;Check E/F bit for high vs low
+FWD_TRN         INC    PIV_STAT
+                BITB   #%00010000        ;Check E/F bit for high vs low                
+                
+                LDAA   PIV_STAT          ;Get status of pivot
+                CMPA   #4                ; If not 2 cycles go back to going forwards.
+                BEQ    FWD_FWD
+                
+    
+                                                   
+FWD_TRN         INC    PIV_STAT
+                BITB   #%00010000        ;Check E/F bit for high vs low                
                 BNE    FWD_LINE_RIGHT    ;If (1) , turn right, else (0) fall through to left turn.
             
 FWD_LINE_LEFT   JSR    MTR_STEER_L
+                          
+                          
                 BRA    FWD_EXIT
 
 FWD_LINE_RIGHT  JSR    MTR_STEER_R
+                
                 BRA    FWD_EXIT          
+
+FWD_FWD         JSR    MTR_FWD
+                MOVB   #0, PIV_STAT
+                BRA    FWD_EXIT
+                
+                BRA    FWD_EXIT          
+
+FWD_FWD         JSR    MTR_FWD
+                MOVB   #0, PIV_STAT
+                BRA    FWD_EXIT
 
 FWD_LINE_CNTR   JSR    MTR_FWD
                 
@@ -347,8 +390,6 @@ ALL_STP_ST      MOVB   CRNT_STATE, PREV_STATE
                 JSR    MTR_STOP
                 BRSET  PORTAD0, mPORTAD0_PTAD2, NO_START       ;If front bmp is off; remain in all stop
                 
-                LDY    #5
-                JSR    del_50us                                ;Delay to prevent jumping out of start state.
                 MOVB   #START, CRNT_STATE
                 BRA    ALL_STP_EXIT
 
@@ -357,38 +398,57 @@ ALL_STP_EXIT    RTS
 
 ********************************************************************
 ; 90 turn Right using timers
-;RIGHT_TRN_ST    LDAA   CRNT_STATE                        ;Skip init for consecutive calls
-;                CMPA   PREV_STATE                
-;                BEQ    RIGHT_TRN_SKIP
-;                
-;                JSR    INIT_RIGHT_TRN                    ;Init turning & setup timer flag.
-;                
-;RIGHT_TRN_SKIP  LDAA   TOF_COUNTER                       ;Check if we're done turning
-;                SUBA   T_RIGHT_TRN                       ;Subtract interval
-;                BMI    R_NOT_DONE                        ;Branch if negative
-;                MOVB   #FWD, CRNT_STATE                                        
-;
-;R_NOT_DONE
-;RIGHT_TRN_EXIT  RTS
-
-; 90 turn Right using encoders
 RIGHT_TRN_ST    LDAA   CRNT_STATE                        ;Skip init for consecutive calls
                 CMPA   PREV_STATE                
                 BEQ    RIGHT_TRN_SKIP
                 
                 JSR    INIT_RIGHT_TRN                    ;Init turning & setup timer flag.
                 
-RIGHT_TRN_SKIP  LDAA   MTR_RIGHT_COUNTER                 ;Load current count
-                SUBA   THRSH_R_CNT                       ;Subtract interval
+RIGHT_TRN_SKIP  LDAA   TOF_COUNTER                       ;Check if we're done turning
+                SUBA   T_RIGHT_TRN                       ;Subtract interval
+RIGHT_TRN_SKIP  LDAA   TOF_COUNTER                       ;Check if we're done turning
+                SUBA   T_RIGHT_TRN                       ;Subtract interval
                 BMI    R_NOT_DONE                        ;Branch if negative
                 MOVB   #FWD, CRNT_STATE                                        
 
 R_NOT_DONE
 RIGHT_TRN_EXIT  RTS
 
+; 90 turn Right using encoders
+;RIGHT_TRN_ST    LDAA   CRNT_STATE                        ;Skip init for consecutive calls
+;                CMPA   PREV_STATE                
+;                BEQ    RIGHT_TRN_SKIP
+;                
+;                JSR    INIT_RIGHT_TRN                    ;Init turning & setup timer flag.
+;                
+;RIGHT_TRN_SKIP  LDAA   MTR_RIGHT_COUNTER                 ;Load current count
+;                SUBA   THRSH_R_CNT                       ;Subtract interval
+;                CMPA   #RIGHT_TRN_ENC
+;                BLO    R_NOT_DONE                        ;Branch if negative
+;                MOVB   #FWD, CRNT_STATE                                        
+;
+;R_NOT_DONE
+;RIGHT_TRN_EXIT  RTS
+
+; 90 turn Right using encoders
+;RIGHT_TRN_ST    LDAA   CRNT_STATE                        ;Skip init for consecutive calls
+;                CMPA   PREV_STATE                
+;                BEQ    RIGHT_TRN_SKIP
+;                
+;                JSR    INIT_RIGHT_TRN                    ;Init turning & setup timer flag.
+;                
+;RIGHT_TRN_SKIP  LDAA   MTR_RIGHT_COUNTER                 ;Load current count
+;                SUBA   THRSH_R_CNT                       ;Subtract interval
+;                CMPA   #RIGHT_TRN_ENC
+;                BLO    R_NOT_DONE                        ;Branch if negative
+;                MOVB   #FWD, CRNT_STATE                                        
+;
+;R_NOT_DONE
+;RIGHT_TRN_EXIT  RTS
+
 ********************************************************************
 
-; 90 turn Left using timers
+; 90 turn Left
 LEFT_TRN_ST     LDAA   CRNT_STATE                        ;Skip init for consecutive calls
                 CMPA   PREV_STATE                
                 BEQ    LEFT_TRN_SKIP
@@ -411,13 +471,41 @@ LEFT_TRN_EXIT  RTS
 ;                JSR    INIT_LEFT_TRN                    ;Init turning & setup timer flag.
 ;                
 ;LEFT_TRN_SKIP   LDAA   MTR_LEFT_COUNTER                 ;Check if we're done turning
-;                SUBA   THRSH_L_CNT                     ;Subtract interval
-;                BMI    L_NOT_DONE                       ;branch if negative (time is less than interval)
+;                SUBA   THRSH_L_CNT                     ;Subtract start value
+;                CMPA   #LEFT_TRN_ENC
+;                BLO    L_NOT_DONE                       ;branch if negative (time is less than interval)
+;                SUBA   THRSH_L_CNT                     ;Subtract start value
+;                CMPA   #LEFT_TRN_ENC
+;                BLO    L_NOT_DONE                       ;branch if negative (time is less than interval)
 ;                MOVB   #FWD, CRNT_STATE                                        
 ;
 ;L_NOT_DONE
 ;LEFT_TRN_EXIT  RTS
 
+********************************************************************
+BUFF_TRN_RIGHT  LDAA   CRNT_STATE
+                CMPA   PREV_STATE
+                BEQ    BUFF_RIGHT_SKIP
+                JSR    INIT_BUFF_RIGHT
+                
+BUFF_RIGHT_SKIP LDAA   TOF_COUNTER
+                SUBA   T_BUFF_RIGHT
+                BMI    BUFF_RIGHT_EXIT
+                MOVB   #RIGHT_TRN, CRNT_STATE
+                                
+BUFF_RIGHT_EXIT RTS
+********************************************************************
+BUFF_TRN_RIGHT  LDAA   CRNT_STATE
+                CMPA   PREV_STATE
+                BEQ    BUFF_RIGHT_SKIP
+                JSR    INIT_BUFF_RIGHT
+                
+BUFF_RIGHT_SKIP LDAA   TOF_COUNTER
+                SUBA   T_BUFF_RIGHT
+                BMI    BUFF_RIGHT_EXIT
+                MOVB   #RIGHT_TRN, CRNT_STATE
+                                
+BUFF_RIGHT_EXIT RTS
 ********************************************************************
 ; 180 turn Right
 TRN_180_ST      LDAA   CRNT_STATE                        ;Skip init for consecutive calls
@@ -441,8 +529,12 @@ TRN_180_EXIT  RTS
 ;                JSR    INIT_TRN_180                    ;Init turning & setup timer flag.
 ;                
 ;TRN_180_SKIP    LDAA   MTR_RIGHT_COUNTER               ;Check if we're done turning
-;                SUBA   CNT_180                         ;Subtract interval
-;                BMI    TRN_180_EXIT                    ;Branch if negative
+;                SUBA   CNT_180                         ;Subtract start
+;                CMPA   #TRN_180_ENC
+;                BLO    TRN_180_EXIT                    ;Branch if negative
+;                SUBA   CNT_180                         ;Subtract start
+;                CMPA   #TRN_180_ENC
+;                BLO    TRN_180_EXIT                    ;Branch if negative
 ;                MOVB   #FWD, CRNT_STATE                                        
 ;
 ;TRN_180_EXIT  RTS
@@ -494,13 +586,13 @@ INIT_LCD_UI   CLR   LAST_DISP_TOF
               JSR   putsLCD
               RTS
 
-; Print static debug labels once at startup
+; Print static debug labels once at startup (for UPDT_DISPL_DBG)
 INIT_LCD_DBG  CLR   LAST_DISP_TOF
               CLR   ALIVE_FLAG
               JSR   clrLCD                    ; Clear LCD screen
               LDX   #dbg_msg1                 ; Row 1: "EF:   LS:"
               JSR   putsLCD
-              LDAA  #LCD_LINE2                ; Move cursor to Row 2
+              LDAA  #LCD_LINE2                ; Move cursor to start of Row 2
               JSR   cmd2LCD
               LDX   #dbg_msg2                 ; Row 2: "DZ:  EF:  ABCD:"
               JSR   putsLCD
@@ -530,7 +622,6 @@ INIT_RIGHT_TRN JSR   MTR_PIVOT_R                ;Start turning right
 ;Init for using encoders               
 ;INIT_RIGHT_TRN JSR   MTR_PIVOT_R                ;Start turning right
 ;               LDAA  MTR_RIGHT_COUNTER                ;Setup timer flag
-;               ADDA  #RIGHT_TRN_ENC
 ;               STAA  THRSH_R_CNT
 ;               MOVB  #RIGHT_TRN, PREV_STATE
 ;               RTS               
@@ -546,14 +637,13 @@ INIT_LEFT_TRN  JSR   MTR_PIVOT_L                ;Start turning right
 ;Init for using encoders
 ;INIT_LEFT_TRN  JSR   MTR_PIVOT_L                ;Start turning right
 ;               LDAA  MTR_LEFT_COUNTER                ;Setup timer flag
-;               ADDA  #LEFT_TRN_ENC
 ;               STAA  THRSH_L_CNT
 ;               MOVB  #LEFT_TRN, PREV_STATE
 ;               RTS              
                
 
 INIT_TRN_180   JSR   MTR_PIVOT_R               ;Start turning
-              LDAA  TOF_COUNTER                ;Setup timer flag
+               LDAA  TOF_COUNTER                ;Setup timer flag
                ADDA  #TRN_180_INT
                STAA  T_TRN_180
                MOVB  #TRN_180, PREV_STATE                   
@@ -562,12 +652,22 @@ INIT_TRN_180   JSR   MTR_PIVOT_R               ;Start turning
 ;Init for using encoders
 ;INIT_TRN_180   JSR   MTR_PIVOT_R               ;Start turning
 ;               LDAA  MTR_RIGHT_COUNTER                ;Setup timer flag
-;               ADDA  #TRN_180_ENC
 ;               STAA  CNT_180
 ;               MOVB  #TRN_180, PREV_STATE                   
 ;               RTS
                
-               
+INIT_BUFF_RIGHT JSR  MTR_FWD
+              LDAA   TOF_COUNTER
+              ADDA   #BUFF_RIGHT_INT
+              STAA   T_BUFF_RIGHT
+              MOVB   #BUFF_RIGHT, PREV_STATE
+              RTS               
+INIT_BUFF_RIGHT JSR  MTR_FWD
+              LDAA   TOF_COUNTER
+              ADDA   #BUFF_RIGHT_INT
+              STAA   T_BUFF_RIGHT
+              MOVB   #BUFF_RIGHT, PREV_STATE
+              RTS               
 
 INIT_REVERSE   JSR   MTR_REV                  ;Start reversign
                LDAA  TOF_COUNTER              ;Setup timer flag
@@ -703,12 +803,17 @@ SENS_STBD_LO     BCLR    LINE_STATUS, %00000001     ;Clear bit 'D'
                  BRA     STATUS_EF                
 
 ;LIne tracking sensor (EF)                
-STATUS_EF        LDAA    SENSOR_LINE
-                 CMPA    #LINE_THRESHOLD_H
-                 BHS     EF_HI
-                 CMPA    #LINE_THRESHOLD_L
-                 BLS     EF_LO
-                                  
+STATUS_EF        LDAA    SENSOR_LINE                ; A = current E/F reading
+                 LDAB    LINE_MID_VALUE
+                 ADDB    LINE_DELTA                 ; B = upper threshold (mid + delta)
+                 CBA                                ; Computes A - B (reading - upper), B unchanged
+                 BHS     EF_HI                      ; reading >= upper: set bit
+
+                 LDAB    LINE_MID_VALUE
+                 SUBB    LINE_DELTA                 ; B = lower threshold (mid - delta)
+                 CBA                                ; Computes A - B (reading - lower)
+                 BLS     EF_LO                      ; reading <= lower: clear bit
+                 
                  BSET    LINE_STATUS,  %00100000     ; Inside the band: Set deadzone bit.
                  BRA     PASSTHROUGH
                                  
@@ -718,8 +823,6 @@ EF_HI            BSET    LINE_STATUS, %00010000     ; Set bit E/F: we are left o
 EF_LO            BCLR    LINE_STATUS, %00010000     ; Clear bit E/F : we are right of line
                  BCLR    LINE_STATUS, %00100000     ; Clear deadzone bit
                  BRA     PASSTHROUGH
-
-
 
 PASSTHROUGH      LDAA    SENSOR_LINE
                  LDAB    LINE_STATUS
@@ -865,16 +968,16 @@ ALIVE_PRNT    JSR   putcLCD
 
 UPDT_EXIT     RTS
 
-; Throttled debug display: prints LINESENSOR_OUTPUT (hex + binary) & state
+; Debug UI: prints LINESENSOR_OUTPUT (hex + DZ/EF/ABCD bits) & current state
 UPDT_DISPL_DBG
               LDAA  TOF_COUNTER               ; Check if DISP_INT ticks have passed
               SUBA  LAST_DISP_TOF
               CMPA  #DISP_INT
-              LBLO  DBG_EXIT                  ; Skip if not time yet
+              LBLO  DBG_EXIT                  ; Not time yet, skip update
               LDAA  TOF_COUNTER
               STAA  LAST_DISP_TOF
 
-              ; 1. Raw E-F value (LINESENSOR_OUTPUT high byte) at Row 1, col 3 ($83)
+              ; Raw E-F value (LINESENSOR_OUTPUT high byte) at Row 1, col 3 ($83)
               LDAA  #$83
               JSR   cmd2LCD
               LDAA  LINESENSOR_OUTPUT
@@ -884,7 +987,7 @@ UPDT_DISPL_DBG
               PULA
               JSR   putcLCD
 
-              ; 2. LINE_STATUS byte (LINESENSOR_OUTPUT+1) in hex at Row 1, col 9 ($89)
+              ; LINE_STATUS byte (LINESENSOR_OUTPUT+1) in hex at Row 1, col 9 ($89)
               LDAA  #$89
               JSR   cmd2LCD
               LDAA  LINESENSOR_OUTPUT+1
@@ -894,7 +997,7 @@ UPDT_DISPL_DBG
               PULA
               JSR   putcLCD
 
-              ; 3. Current state name at Row 1, col 13 ($8D)
+              ; Current state label at Row 1, col 13 ($8D)
               LDAA  #$8D
               JSR   cmd2LCD
               LDAB  CRNT_STATE
@@ -905,7 +1008,7 @@ UPDT_DISPL_DBG
               ABX
               JSR   putsLCD
 
-              ; 4. Deadzone bit (bit 5) at Row 2, col 3 ($C3)
+              ; Deadzone bit (bit 5) at Row 2, col 3 ($C3)
               LDAA  #$C3
               JSR   cmd2LCD
               LDAA  #'0'
@@ -913,7 +1016,7 @@ UPDT_DISPL_DBG
               LDAA  #'1'
 DBG_DZ_OUT    JSR   putcLCD
 
-              ; 5. E-F direction bit (bit 4) at Row 2, col 8 ($C8)
+              ; E-F direction bit (bit 4) at Row 2, col 8 ($C8)
               LDAA  #$C8
               JSR   cmd2LCD
               LDAA  #'0'
@@ -921,15 +1024,15 @@ DBG_DZ_OUT    JSR   putcLCD
               LDAA  #'1'
 DBG_EF_OUT    JSR   putcLCD
 
-              ; 6. ABCD pattern bits (bits 3..0) as 4 binary digits at Row 2, col 15 ($CF)
+              ; ABCD pattern bits (bits 3..0) as 4 binary digits at Row 2, col 15 ($CF)
               LDAA  #$CF
               JSR   cmd2LCD
-              LDAB  LINESENSOR_OUTPUT+1       ; Load low byte: 00(DZ)(EF)ABCD
+              LDAB  LINESENSOR_OUTPUT+1
               LSLB                            ; Shift bits 3..0 up into bits 7..4
               LSLB
               LSLB
               LSLB
-              LDX   #4                        ; Print 4 bits (A, B, C, D)
+              LDX   #4
 DBG_ABCD_LP   LSLB                            ; Shift MSB into Carry flag
               LDAA  #'0'
               BCC   DBG_BIT_OUT
@@ -941,7 +1044,7 @@ DBG_BIT_OUT   PSHB
               PULB
               DBNE  X,DBG_ABCD_LP
 
-              ; 7. Alive heartbeat at Row 2, col 19 ($D3)
+              ; Blink '*' at Row 2, col 19 ($D3) as an alive indicator
               LDAA  #$D3
               JSR   cmd2LCD
               LDAA  ALIVE_FLAG
@@ -1127,18 +1230,6 @@ BIN2ASC       PSHA                            ; Save a copy of the input number 
 ENABLE_TOF    LDAA  #%10000000
               STAA  TSCR1                     ; Enable hardware timer counter
               STAA  TFLG2                     ; Clear pending TOF flag
-              
-                            
-;              CLR   TIOS                       ; Setup timer input capture for encoders
-;              
-;              LDAA  #%00000101                ; Capture only rising edges 
-;              CLR   TCTL3
-;              STAA  TCTL4
-              
-;              LDAA  #%00000011                ; Enable timer capture interrupt for line 0 & 1
-;              STAA  TIE
-              
-              
               LDAA  #%10000100                ; Enable TOF interrupt, prescaler = 16
               STAA  TSCR2
               RTS
@@ -1149,15 +1240,7 @@ TOF_ISR       INC   TOF_COUNTER               ; Increment 23Hz tick counter
               STAA  TFLG2
               RTI
 
-;ENC_R_ISR     INC   MTR_RIGHT_COUNTER             ; Increment encoder counter
-;              LDAA  #%00000010                ; Clear C1F ( Port flag)
-;              STAA  TFLG1
-;              RTI
-
-;ENC_L_ISR     INC   MTR_LEFT_COUNTER              ; Increment encoder counter
-;              LDAA  #%00000001                ; Clear C0F (Starbd flag)
-;              STAA  TFLG1
-;              RTI                      
+                    
                        
 ********************************************************************
 - Interrupt Vectors                                                *
@@ -1167,9 +1250,3 @@ TOF_ISR       INC   TOF_COUNTER               ; Increment 23Hz tick counter
   
             ORG   $FFDE
             DC.W  TOF_ISR                   ; Timer Overflow Interrupt Vector
-            
-;            ORG   $FFEC             ;Right motor (port)  interrupt vector.
-;            DC.W  ENC_R_ISR    
-            
-;            ORG   $FFEE             ;Left motor (starbd) interrupt vector
-;            DC.W  ENC_L_ISR
