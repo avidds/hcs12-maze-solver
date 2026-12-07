@@ -128,7 +128,7 @@ BCD_SPARE           ds.b    2               ; Padding buffer for int2BCD routine
 LAST_DISP_TOF       ds.b    1               ; Tracks last TOF count we updated the LCD at
 ALIVE_FLAG          ds.b    1               ; Flips between 0 and 1 to blink the '*' indicator
 PIV_STAT            dc.b    0               ; For adjustment of turn aggressiveness
-PREV_PIV            dc.b    2               ; Stores value of last pivot. (1 = L, 0 = R, 2 = Neutral)
+PREV_PIV            dc.b    0               ; Stores value of last pivot. (1 = L, 0 = R)
 
 ;code section
             ORG     $4000                   ; Where the code starts
@@ -152,7 +152,7 @@ _Startup:
             CLR     MTR_RIGHT_COUNTER
             CLR     MTR_LEFT_COUNTER
             CLR     PIV_STAT
-            MOVB    #2, PREV_PIV
+            CLR     PREV_PIV
             MOVB    #ALL_STP, CRNT_STATE
             MOVB    #$FF, PREV_STATE
             JSR     ENABLE_TOF              ;Initialize TOF
@@ -284,15 +284,15 @@ NO_FWD      NOP                                             ;Else
 START_EXIT  RTS
 
 ********************************************************************
-;Shared hazard & intersection check for all FWD sub-states
-;Returns: ACCA = 1 if a state transition occurred, ACCA = 0 otherwise
+;Shared bumper & intersection check for all FWD sub-states
+;Returns: ACCA = 1 if transition/skip occurred, ACCA = 0 otherwise
 
 FWD_CHK_EVENTS  BRSET  PORTAD0, mPORTAD0_PTAD2, FWD_DETECT_INT  ;If front bmp is off: goto checking for intersections.
                 MOVB   #REVERSE, CRNT_STATE                     ;Bumper activated state transition
                 LDAA   #1
                 RTS
 
-FWD_DETECT_INT  LDAB   LINESENSOR_OUTPUT+1
+FWD_DETECT_INT  LDD    LINESENSOR_OUTPUT
                 ANDB   #$0F                                     ;Checking for intersections
                 CMPB   #TJUNCTION
                 BEQ    DTECT_T
@@ -308,143 +308,122 @@ DTECT_TR        MOVB   #BUFF_RIGHT, CRNT_STATE
                 LDAA   #1
                 RTS
 
-DTECT_TL        MOVB   #FWD, CRNT_STATE
-                LDAA   #1
+DTECT_TL        LDAA   #1                                       ;Skip line control this pass, keep current motor state
                 RTS
+
+********************************************************************
+;Shared line-following evaluator for all FWD sub-states
+;Using Bang-bang control for line-following
+;Line is on the left:  E/F = 0: turn left
+;Line is on the right: E/F = 1: turn right
+
+FWD_EVAL_LINE   LDAB   LINESENSOR_OUTPUT+1
+
+                BITB   #SENSB                                   ;Check if there is line Far Left
+                BNE    FWD_TO_LEFT
+
+                BITB   #SENSD                                   ;Check if there is line far right
+                BNE    FWD_TO_RIGHT
+
+                BITB   #%00100000                               ;Check if in deadzone
+                BNE    FWD_TO_CNTR                              ;Center / go forwards
+
+                LDAA   PIV_STAT                                 ;Get status of pivot
+                CMPA   #3                                       ;If 3 cycles reached, pulse forwards
+                BEQ    FWD_TO_FWD
+
+FWD_TRN         INC    PIV_STAT
+                BITB   #%00010000                               ;Check E/F bit for high vs low
+                BNE    FWD_TO_RIGHT                             ;If (1), turn right, else (0) fall through to left turn.
+
+FWD_TO_LEFT     MOVB   #FWD_LEFT, CRNT_STATE
+                JSR    INIT_FWD_LEFT
+                BRA    FWD_EVAL_EXIT
+
+FWD_TO_RIGHT    MOVB   #FWD_RIGHT, CRNT_STATE
+                JSR    INIT_FWD_RIGHT
+                BRA    FWD_EVAL_EXIT
+
+FWD_TO_FWD      MOVB   #0, PIV_STAT
+                MOVB   #FWD, CRNT_STATE
+                JSR    INIT_FWD
+                BRA    FWD_EVAL_EXIT
+
+FWD_TO_CNTR     LDAA   PREV_PIV
+                CMPA   #2                                       ;Already centered -> drive straight in FWD
+                BEQ    FWD_CNTR_FWD
+                MOVB   #FWD_CNTR, CRNT_STATE                    ;Counter-steer once in FWD_CNTR
+                JSR    INIT_FWD_CNTR
+                BRA    FWD_EVAL_EXIT
+
+FWD_CNTR_FWD    MOVB   #FWD, CRNT_STATE
+                JSR    INIT_FWD
+
+FWD_EVAL_EXIT   RTS
 
 ********************************************************************
 ;Following Line state (Straight sub-state)
 ;Check for bumper, check for intersections -> transition to next state
 ;Else: Follow the line based on sensor readings.
-;Line is on the left: E/F = 0: turn left
-;Line is on the right: E/F = 1: turn right
 
 FWD_ST          LDAA   CRNT_STATE
                 CMPA   PREV_STATE
-                BEQ    FWD_SKIP                             ;Skips init if previous state was the same state            
+                BEQ    FWD_SKIP                                 ;Skips init if previous state was the same state            
                 JSR    INIT_FWD                
             
-FWD_SKIP        JSR    FWD_CHK_EVENTS                       ;Check bumper & intersections
+FWD_SKIP        MOVB   CRNT_STATE, PREV_STATE                   ;Set previous state as this state
+                JSR    FWD_CHK_EVENTS                           ;Check bumper & intersections
                 TSTA
                 BNE    FWD_EXIT
-
-; Line following logic (Bang-bang control)
-                LDAB   LINESENSOR_OUTPUT+1
-                BITB   #SENSB                               ;Check if there is line Far Left
-                BNE    FWD_GO_LEFT
-                
-                BITB   #SENSD                               ;Check if there is line Far Right
-                BNE    FWD_GO_RIGHT
-                
-                BITB   #%00100000                           ;Check if in deadzone
-                BNE    FWD_EXIT                             ;Already going forwards           
-                
-                BITB   #%00010000                           ;Check E/F bit for high vs low                
-                BNE    FWD_GO_RIGHT                         ;If (1), turn right, else (0) turn left
-
-FWD_GO_LEFT     MOVB   #FWD_LEFT, CRNT_STATE
-                BRA    FWD_EXIT
-
-FWD_GO_RIGHT    MOVB   #FWD_RIGHT, CRNT_STATE
+                JSR    FWD_EVAL_LINE                            ;Follow line & update FWD sub-state
 
 FWD_EXIT        RTS
 
 ********************************************************************
 ;FWD Left Steer sub-state
-;Steers left onto line; pulses back to FWD after 3 cycles for smoother tracking
 
 FWD_LEFT_ST     LDAA   CRNT_STATE
                 CMPA   PREV_STATE
-                BEQ    FWD_L_SKIP                           ;Skips init if previous state was the same state
+                BEQ    FWD_L_SKIP                               ;Skips init if previous state was the same state
                 JSR    INIT_FWD_LEFT
 
-FWD_L_SKIP      JSR    FWD_CHK_EVENTS                       ;Check bumper & intersections
+FWD_L_SKIP      MOVB   CRNT_STATE, PREV_STATE                   ;Set previous state as this state
+                JSR    FWD_CHK_EVENTS                           ;Check bumper & intersections
                 TSTA
                 BNE    FWD_L_EXIT
+                JSR    FWD_EVAL_LINE                            ;Follow line & update FWD sub-state
 
-                LDAB   LINESENSOR_OUTPUT+1
-                BITB   #SENSB                               ;If line is Far Left, keep steering left
-                BNE    FWD_L_EXIT
-
-                BITB   #SENSD                               ;If line is Far Right, switch to steer right
-                BNE    FWD_L_TO_R
-
-                BITB   #%00100000                           ;Entered deadzone -> counter-steer to straighten
-                BNE    FWD_L_TO_CNTR
-
-                INC    PIV_STAT                             ;Track pivot cycles
-                LDAA   PIV_STAT
-                CMPA   #3                                   ;After 3 cycles go back to going forwards
-                BHS    FWD_L_TO_FWD
-
-                BITB   #%00010000                           ;Check E/F bit for high vs low
-                BNE    FWD_L_TO_R                           ;If (1), switch to right steer
-                BRA    FWD_L_EXIT
-
-FWD_L_TO_R      MOVB   #FWD_RIGHT, CRNT_STATE
-                BRA    FWD_L_EXIT
-
-FWD_L_TO_CNTR   MOVB   #FWD_CNTR, CRNT_STATE
-                BRA    FWD_L_EXIT
-
-FWD_L_TO_FWD    MOVB   #FWD, CRNT_STATE
 FWD_L_EXIT      RTS
 
 ********************************************************************
 ;FWD Right Steer sub-state
-;Steers right onto line; pulses back to FWD after 3 cycles for smoother tracking
 
 FWD_RIGHT_ST    LDAA   CRNT_STATE
                 CMPA   PREV_STATE
-                BEQ    FWD_R_SKIP                           ;Skips init if previous state was the same state
+                BEQ    FWD_R_SKIP                               ;Skips init if previous state was the same state
                 JSR    INIT_FWD_RIGHT
 
-FWD_R_SKIP      JSR    FWD_CHK_EVENTS                       ;Check bumper & intersections
+FWD_R_SKIP      MOVB   CRNT_STATE, PREV_STATE                   ;Set previous state as this state
+                JSR    FWD_CHK_EVENTS                           ;Check bumper & intersections
                 TSTA
                 BNE    FWD_R_EXIT
+                JSR    FWD_EVAL_LINE                            ;Follow line & update FWD sub-state
 
-                LDAB   LINESENSOR_OUTPUT+1
-                BITB   #SENSB                               ;If line is Far Left, switch to steer left
-                BNE    FWD_R_TO_L
-
-                BITB   #SENSD                               ;If line is Far Right, keep steering right
-                BNE    FWD_R_EXIT
-
-                BITB   #%00100000                           ;Entered deadzone -> counter-steer to straighten
-                BNE    FWD_R_TO_CNTR
-
-                INC    PIV_STAT                             ;Track pivot cycles
-                LDAA   PIV_STAT
-                CMPA   #3                                   ;After 3 cycles go back to going forwards
-                BHS    FWD_R_TO_FWD
-
-                BITB   #%00010000                           ;Check E/F bit for high vs low
-                BEQ    FWD_R_TO_L                           ;If (0), switch to left steer
-                BRA    FWD_R_EXIT
-
-FWD_R_TO_L      MOVB   #FWD_LEFT, CRNT_STATE
-                BRA    FWD_R_EXIT
-
-FWD_R_TO_CNTR   MOVB   #FWD_CNTR, CRNT_STATE
-                BRA    FWD_R_EXIT
-
-FWD_R_TO_FWD    MOVB   #FWD, CRNT_STATE
 FWD_R_EXIT      RTS
 
 ********************************************************************
-;FWD Centering sub-state
-;Applies a single counter-steer cycle upon re-entering deadzone, then returns to FWD
+;FWD Centering sub-state (deadzone counter-steer)
 
 FWD_CNTR_ST     LDAA   CRNT_STATE
                 CMPA   PREV_STATE
-                BEQ    FWD_CNTR_SKIP
+                BEQ    FWD_CNTR_SKIP                            ;Skips init if previous state was the same state
                 JSR    INIT_FWD_CNTR
 
-FWD_CNTR_SKIP   JSR    FWD_CHK_EVENTS                       ;Check bumper & intersections
+FWD_CNTR_SKIP   MOVB   CRNT_STATE, PREV_STATE                   ;Set previous state as this state
+                JSR    FWD_CHK_EVENTS                           ;Check bumper & intersections
                 TSTA
                 BNE    FWD_CNTR_EXIT
-
-                MOVB   #FWD, CRNT_STATE                     ;Resume straight driving on next cycle
+                JSR    FWD_EVAL_LINE                            ;Follow line & update FWD sub-state
 
 FWD_CNTR_EXIT   RTS
 
@@ -470,10 +449,10 @@ REVERSE_EXIT    RTS
 
 ALL_STP_ST      MOVB   CRNT_STATE, PREV_STATE
                 JSR    MTR_STOP
-                BRSET  PORTAD0, mPORTAD0_PTAD2, NO_START    ;If front bmp is off; remain in all stop
+                BRSET  PORTAD0, mPORTAD0_PTAD2, NO_START        ;If front bmp is off; remain in all stop
                 
                 LDY    #5
-                JSR    del_50us                             ;Delay to prevent jumping out of start state.
+                JSR    del_50us                                 ;Delay to prevent jumping out of start state.
                 MOVB   #START, CRNT_STATE
                 BRA    ALL_STP_EXIT
 
@@ -497,16 +476,16 @@ ALL_STP_EXIT    RTS
 ;RIGHT_TRN_EXIT  RTS
 
 ; 90 turn Right using encoders
-RIGHT_TRN_ST    LDAA   CRNT_STATE                           ;Skip init for consecutive calls
+RIGHT_TRN_ST    LDAA   CRNT_STATE                               ;Skip init for consecutive calls
                 CMPA   PREV_STATE                
                 BEQ    RIGHT_TRN_SKIP
                 
-                JSR    INIT_RIGHT_TRN                       ;Init turning & setup encoder count.
+                JSR    INIT_RIGHT_TRN                           ;Init turning & setup encoder count.
                 
-RIGHT_TRN_SKIP  LDAA   MTR_RIGHT_COUNTER                    ;Load current count
-                SUBA   THRSH_R_CNT                          ;Subtract start value
+RIGHT_TRN_SKIP  LDAA   MTR_RIGHT_COUNTER                        ;Load current count
+                SUBA   THRSH_R_CNT                              ;Subtract interval
                 CMPA   #RIGHT_TRN_ENC
-                BLO    R_NOT_DONE                           ;Branch if less than target count
+                BLO    R_NOT_DONE                               ;Branch if less than target count
                 MOVB   #FWD, CRNT_STATE                                        
 
 R_NOT_DONE
@@ -529,24 +508,22 @@ RIGHT_TRN_EXIT  RTS
 ;LEFT_TRN_EXIT   RTS
 
 ; 90 turn Left using encoders
-LEFT_TRN_ST     LDAA   CRNT_STATE                           ;Skip init for consecutive calls
+LEFT_TRN_ST     LDAA   CRNT_STATE                               ;Skip init for consecutive calls
                 CMPA   PREV_STATE                
                 BEQ    LEFT_TRN_SKIP
                 
-                JSR    INIT_LEFT_TRN                        ;Init turning & setup encoder count.
+                JSR    INIT_LEFT_TRN                            ;Init turning & setup encoder count.
                 
-LEFT_TRN_SKIP   LDAA   MTR_LEFT_COUNTER                     ;Check if we're done turning
-                SUBA   THRSH_L_CNT                          ;Subtract start value
+LEFT_TRN_SKIP   LDAA   MTR_LEFT_COUNTER                         ;Check if we're done turning
+                SUBA   THRSH_L_CNT                              ;Subtract start value
                 CMPA   #LEFT_TRN_ENC
-                BLO    L_NOT_DONE                           ;branch if less than target count
+                BLO    L_NOT_DONE                               ;branch if less than target count
                 MOVB   #FWD, CRNT_STATE                                        
 
 L_NOT_DONE
 LEFT_TRN_EXIT   RTS
 
 ********************************************************************
-; Short forward buffer before executing right turn at intersection
-
 BUFF_TRN_RIGHT  LDAA   CRNT_STATE
                 CMPA   PREV_STATE
                 BEQ    BUFF_RIGHT_SKIP
@@ -560,7 +537,7 @@ BUFF_RIGHT_SKIP LDAA   TOF_COUNTER
 BUFF_RIGHT_EXIT RTS
 
 ********************************************************************
-; 180 turn Right using timers
+; 180 turn Right
 ;TRN_180_ST      LDAA   CRNT_STATE                        ;Skip init for consecutive calls
 ;                CMPA   PREV_STATE                
 ;                BEQ    TRN_180_SKIP
@@ -575,16 +552,16 @@ BUFF_RIGHT_EXIT RTS
 ;TRN_180_EXIT    RTS
 
 ; 180 turn using encoders
-TRN_180_ST      LDAA   CRNT_STATE                           ;Skip init for consecutive calls
+TRN_180_ST      LDAA   CRNT_STATE                               ;Skip init for consecutive calls
                 CMPA   PREV_STATE                
                 BEQ    TRN_180_SKIP
                 
-                JSR    INIT_TRN_180                         ;Init turning & setup encoder count.
+                JSR    INIT_TRN_180                             ;Init turning & setup encoder count.
                 
-TRN_180_SKIP    LDAA   MTR_RIGHT_COUNTER                    ;Check if we're done turning
-                SUBA   CNT_180                              ;Subtract start
+TRN_180_SKIP    LDAA   MTR_RIGHT_COUNTER                        ;Check if we're done turning
+                SUBA   CNT_180                                  ;Subtract start
                 CMPA   #TRN_180_ENC
-                BLO    TRN_180_EXIT                         ;Branch if less than target count
+                BLO    TRN_180_EXIT                             ;Branch if less than target count
                 MOVB   #FWD, CRNT_STATE                                        
 
 TRN_180_EXIT    RTS
@@ -596,71 +573,68 @@ LOST_ST         RTS
 *********************************************************************
 *Init functions                                                     *
 ******************************************************************** 
-INIT_SENS       BCLR   DDRAD, $FF                           ;Make PORTAD an input (DDRAD @ $0272)
-                BSET   DDRA,  $FF                           ;Make portA an output
-                BSET   DDRB,  $FF                           ;Make portB an output
-                BSET   DDRJ,  $C0                           ;Make pins 7,6 OF PTJ outputs
+INIT_SENS       BCLR   DDRAD, $FF                               ;Make PORTAD an input (DDRAD @ $0272)
+                BSET   DDRA,  $FF                               ;Make portA an output
+                BSET   DDRB,  $FF                               ;Make portB an output
+                BSET   DDRJ,  $C0                               ;Make pins 7,6 OF PTJ outputs
                 RTS
                 
-INIT_MOTORS     BSET   DDRA, BOTH_DIR_BITS                  ;PA1 (Starboard Dir), PA0 (Port Dir) as outputs
-                BSET   DDRT, BOTH_SPD_BITS                  ;PT5 (Starboard Spd), PT4 (Port Spd) as outputs
-                BCLR   PTT,  BOTH_SPD_BITS                  ;Make sure both motors start OFF
-                BCLR   PORTA, BOTH_DIR_BITS                 ;Default both directions to forward
+INIT_MOTORS     BSET   DDRA, BOTH_DIR_BITS                      ;PA1 (Starboard Dir), PA0 (Port Dir) as outputs
+                BSET   DDRT, BOTH_SPD_BITS                      ;PT5 (Starboard Spd), PT4 (Port Spd) as outputs
+                BCLR   PTT,  BOTH_SPD_BITS                      ;Make sure both motors start OFF
+                BCLR   PORTA, BOTH_DIR_BITS                     ;Default both directions to forward
                 RTS
               
-initLCD         BSET   DDRB, %11111111                      ;PB7..PB0 as outputs
-                BSET   DDRJ, %11000000                      ;PJ7(E), PJ6(RS) as outputs
-                LDY    #2000                                ;Wait 100 ms for power-up
+initLCD         BSET   DDRB, %11111111                          ;PB7..PB0 as outputs
+                BSET   DDRJ, %11000000                          ;PJ7(E), PJ6(RS) as outputs
+                LDY    #2000                                    ;Wait 100 ms for power-up
                 JSR    del_50us
-                LDAA   #LCD_4BIT_2LN                        ;4-bit bus, 2-line display
+                LDAA   #LCD_4BIT_2LN                            ;4-bit bus, 2-line display
                 JSR    cmd2LCD
-                LDAA   #LCD_DISP_ON                         ;Display on, cursor off
+                LDAA   #LCD_DISP_ON                             ;Display on, cursor off
                 JSR    cmd2LCD
-                LDAA   #LCD_ENTRY_INC                       ;Auto-increment cursor right
+                LDAA   #LCD_ENTRY_INC                           ;Auto-increment cursor right
                 JSR    cmd2LCD
                 RTS
                             
 ; Print static text once at startup so UPDT_DISPL only overwrites the values
 INIT_LCD_UI     CLR    LAST_DISP_TOF
                 CLR    ALIVE_FLAG
-                JSR    clrLCD                               ;Clear LCD screen
-                LDX    #msg1                                ;Print static label on Row 1
+                JSR    clrLCD                                   ;Clear LCD screen
+                LDX    #msg1                                    ;Print static label on Row 1
                 JSR    putsLCD
-                LDAA   #LCD_LINE2                           ;Move cursor to start of Row 2
+                LDAA   #LCD_LINE2                               ;Move cursor to start of Row 2
                 JSR    cmd2LCD
-                LDX    #msg2                                ;Print static label on Row 2
+                LDX    #msg2                                    ;Print static label on Row 2
                 JSR    putsLCD
-                LDAA   #$CD                                 ;Row 2, col 13: print " L:"
+                LDAA   #$CD                                     ;Row 2, col 13: print " L:"
                 JSR    cmd2LCD
                 LDX    #msg_line
                 JSR    putsLCD
                 RTS
               
 ; A/D setup merged for battery (AN0), guider (AN1), and bumpers (AN02/AN03)
-initAD          MOVB   #$C0, ATDCTL2                        ;Power up A/D, fast flag clear
-                LDY    #1                                   ;Set Y=1 for 50 us stabilization delay
+initAD          MOVB   #$C0, ATDCTL2                            ;Power up A/D, fast flag clear
+                LDY    #1                                       ;Set Y=1 for 50 us stabilization delay
                 JSR    del_50us
-                MOVB   #$20, ATDCTL3                        ;4 conversions per sequence (matches guider setup)
-                MOVB   #$97, ATDCTL4                        ;8-bit resolution, prescaler=48 (500kHz ADC clk)
-                BSET   ATDDIEN, $0C                         ;AN03 (Rear), AN02 (Front) as digital inputs
+                MOVB   #$20, ATDCTL3                            ;4 conversions per sequence (matches guider setup)
+                MOVB   #$97, ATDCTL4                            ;8-bit resolution, prescaler=48 (500kHz ADC clk)
+                BSET   ATDDIEN, $0C                             ;AN03 (Rear), AN02 (Front) as digital inputs
                 RTS                                            
 
 ; Initialize FWD
-INIT_FWD        JSR    MTR_FWD                              ;Start moving forwards.
-                CLR    PIV_STAT                             ;Reset pivot cycle counter
+INIT_FWD        JSR    MTR_FWD                                  ;Start moving forwards.
                 MOVB   #FWD, PREV_STATE
                 RTS
 
 ; Initialize FWD_LEFT
-INIT_FWD_LEFT   JSR    MTR_STEER_L                          ;Start steering left
-                CLR    PIV_STAT
+INIT_FWD_LEFT   JSR    MTR_STEER_L                              ;Start steering left
                 MOVB   #1, PREV_PIV
                 MOVB   #FWD_LEFT, PREV_STATE
                 RTS
 
 ; Initialize FWD_RIGHT
-INIT_FWD_RIGHT  JSR    MTR_STEER_R                          ;Start steering right
-                CLR    PIV_STAT
+INIT_FWD_RIGHT  JSR    MTR_STEER_R                              ;Start steering right
                 MOVB   #0, PREV_PIV
                 MOVB   #FWD_RIGHT, PREV_STATE
                 RTS
@@ -668,59 +642,59 @@ INIT_FWD_RIGHT  JSR    MTR_STEER_R                          ;Start steering righ
 ; Initialize FWD_CNTR (counter-steer opposite to previous pivot)
 INIT_FWD_CNTR   LDAA   PREV_PIV
                 CMPA   #0
-                BEQ    CNTR_FROM_R
+                BEQ    FWD_C_RIGHT
                 CMPA   #1
-                BEQ    CNTR_FROM_L
-                JSR    MTR_FWD
-                BRA    CNTR_INIT_DONE
+                BEQ    FWD_C_LEFT
+                BRA    FWD_C_SKIP
 
-CNTR_FROM_R     JSR    MTR_STEER_L
-                BRA    CNTR_INIT_DONE
+FWD_C_RIGHT     JSR    MTR_STEER_L
+                BRA    FWD_C_DONE
+FWD_C_LEFT      JSR    MTR_STEER_R
+                BRA    FWD_C_DONE
+FWD_C_SKIP      JSR    MTR_FWD
 
-CNTR_FROM_L     JSR    MTR_STEER_R
-
-CNTR_INIT_DONE  MOVB   #2, PREV_PIV
+FWD_C_DONE      MOVB   #2, PREV_PIV
                 MOVB   #FWD_CNTR, PREV_STATE
                 RTS
 
-;INIT_RIGHT_TRN JSR    MTR_PIVOT_R                          ;Start turning right
-;               LDAA   TOF_COUNTER                          ;Setup timer flag
+;INIT_RIGHT_TRN JSR    MTR_PIVOT_R                              ;Start turning right
+;               LDAA   TOF_COUNTER                              ;Setup timer flag
 ;               ADDA   #RIGHT_TRN_INT
 ;               STAA   T_RIGHT_TRN
 ;               MOVB   #RIGHT_TRN, PREV_STATE
 ;               RTS
 
 ;Init for using encoders               
-INIT_RIGHT_TRN  JSR    MTR_PIVOT_R                          ;Start turning right
-                LDAA   MTR_RIGHT_COUNTER                    ;Capture start encoder count
+INIT_RIGHT_TRN  JSR    MTR_PIVOT_R                              ;Start turning right
+                LDAA   MTR_RIGHT_COUNTER                        ;Setup encoder start count
                 STAA   THRSH_R_CNT
                 MOVB   #RIGHT_TRN, PREV_STATE
                 RTS               
 
-;INIT_LEFT_TRN  JSR    MTR_PIVOT_L                          ;Start turning left
-;               LDAA   TOF_COUNTER                          ;Setup timer flag
+;INIT_LEFT_TRN  JSR    MTR_PIVOT_L                              ;Start turning left
+;               LDAA   TOF_COUNTER                              ;Setup timer flag
 ;               ADDA   #LEFT_TRN_INT
 ;               STAA   T_LEFT_TRN
 ;               MOVB   #LEFT_TRN, PREV_STATE
 ;               RTS
 
 ;Init for using encoders
-INIT_LEFT_TRN   JSR    MTR_PIVOT_L                          ;Start turning left
-                LDAA   MTR_LEFT_COUNTER                     ;Capture start encoder count
+INIT_LEFT_TRN   JSR    MTR_PIVOT_L                              ;Start turning left
+                LDAA   MTR_LEFT_COUNTER                         ;Setup encoder start count
                 STAA   THRSH_L_CNT
                 MOVB   #LEFT_TRN, PREV_STATE
                 RTS              
 
-;INIT_TRN_180   JSR    MTR_PIVOT_R                          ;Start turning
-;               LDAA   TOF_COUNTER                          ;Setup timer flag
+;INIT_TRN_180   JSR    MTR_PIVOT_R                              ;Start turning
+;               LDAA   TOF_COUNTER                              ;Setup timer flag
 ;               ADDA   #TRN_180_INT
 ;               STAA   T_TRN_180
 ;               MOVB   #TRN_180, PREV_STATE                   
 ;               RTS
 
 ;Init for using encoders
-INIT_TRN_180    JSR    MTR_PIVOT_R                          ;Start turning
-                LDAA   MTR_RIGHT_COUNTER                    ;Capture start encoder count
+INIT_TRN_180    JSR    MTR_PIVOT_R                              ;Start turning
+                LDAA   MTR_RIGHT_COUNTER                        ;Setup encoder start count
                 STAA   CNT_180
                 MOVB   #TRN_180, PREV_STATE                   
                 RTS
@@ -732,8 +706,8 @@ INIT_BUFF_RIGHT JSR    MTR_FWD
                 MOVB   #BUFF_RIGHT, PREV_STATE
                 RTS               
 
-INIT_REVERSE    JSR    MTR_REV                              ;Start reversing
-                LDAA   TOF_COUNTER                          ;Setup timer flag
+INIT_REVERSE    JSR    MTR_REV                                  ;Start reversing
+                LDAA   TOF_COUNTER                              ;Setup timer flag
                 ADDA   #REVERSE_INT
                 STAA   T_REVERSE
                 MOVB   #REVERSE, PREV_STATE
@@ -882,6 +856,7 @@ EF_HI           BSET    LINE_STATUS, %00010000      ; Set bit E/F: we are left o
 
 EF_LO           BCLR    LINE_STATUS, %00010000      ; Clear bit E/F: we are right of line
                 BCLR    LINE_STATUS, %00100000      ; Clear deadzone bit
+                BRA     PASSTHROUGH
 
 PASSTHROUGH     LDAA    SENSOR_LINE
                 LDAB    LINE_STATUS
